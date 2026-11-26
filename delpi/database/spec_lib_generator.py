@@ -26,9 +26,11 @@ from delpi.search.progress import ProgressTracker, TqdmProgressTracker
 from delpi import MODEL_DIR
 from delpi.constants import DEFAULT_NCE
 
-# MS2 throughput saturates near 2048-4096 on a 4090; peak memory at 4096 and
-# 33 tokens is ~1.2 GB (MS2, fp16) and ~2.7 GB (RT)
+# MS2 throughput saturates near 2048-4096 on a 4090 (~1.2 GB at 4096, fp16).
+# RT needs several times more memory per batch (single allocations of ~3 GB at
+# 4096) but is only ~14% faster at 4096 than at 512, so it uses a smaller batch.
 DEFAULT_BATCH_SIZE = 4096
+DEFAULT_RT_BATCH_SIZE = 1024
 # precursors per Parquet row group; a 1M chunk holds ~270 MB of output rows
 DEFAULT_PRECURSOR_CHUNK_SIZE = 1 << 20
 
@@ -558,7 +560,7 @@ class SpectralLibGenerator:
         peptide_df: pl.DataFrame,
         modification_df: pl.DataFrame,
         precursor_df: pl.DataFrame,
-        batch_size: int = DEFAULT_BATCH_SIZE,
+        batch_size: int = DEFAULT_RT_BATCH_SIZE,
         progress: ProgressTracker = None,
     ):
         encoder = PeptideBatchEncoder(peptide_df, modification_df)
@@ -624,12 +626,14 @@ class SpectralLibGenerator:
         save_dir: Union[str, Path] = None,
         precursor_chunk_size: int = None,
         batch_size: int = DEFAULT_BATCH_SIZE,
+        rt_batch_size: int = DEFAULT_RT_BATCH_SIZE,
     ):
         """Return (MS2 result, modification_df, precursor_df with fragment indexing).
 
         The MS2 result is the speclib DataFrame, or, when precursor_chunk_size is
         set, the Path of save_dir/speclib_df.parquet written in chunks of that
-        many precursors. modification_df gains ref_rt.
+        many precursors. modification_df gains ref_rt. batch_size is the MS2
+        batch size, rt_batch_size the RT one.
         """
         if precursor_chunk_size is not None and save_dir is None:
             raise ValueError("save_dir is required when precursor_chunk_size is set")
@@ -677,7 +681,7 @@ class SpectralLibGenerator:
                 peptide_df=peptide_df,
                 modification_df=modification_df,
                 precursor_df=precursor_df,
-                batch_size=batch_size,
+                batch_size=rt_batch_size,
                 progress=rt_progress,
             )
             rt_progress.complete()

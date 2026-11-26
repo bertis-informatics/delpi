@@ -101,9 +101,13 @@ class PeptideBatchEncoder:
         self.mod_offsets = np.zeros(mod_counts.shape[0] + 1, dtype=np.int64)
         np.cumsum(mod_counts, out=self.mod_offsets[1:])
         self.mod_unimod_ids = (
-            (mod_ids.explode().drop_nulls().to_numpy() >> 16) & 0xFFFF
+            (mod_ids.explode(empty_as_null=False).to_numpy() >> 16) & 0xFFFF
         ).astype(np.int64)
-        self.mod_sites = mod_sites.explode().drop_nulls().to_numpy().astype(np.int64)
+        # empty lists (no modification) add no rows; elements are never null
+        # because the strict cast rejects empty pieces
+        self.mod_sites = (
+            mod_sites.explode(empty_as_null=False).to_numpy().astype(np.int64)
+        )
         if self.mod_unimod_ids.shape[0] and (
             self.mod_unimod_ids.max() >= MOD_FEATURE_MAP.shape[0]
         ):
