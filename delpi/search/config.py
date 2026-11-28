@@ -123,6 +123,9 @@ class SearchConfig:
         validate_protein_scoring(self.protein_scoring)
         _ = self.min_search_fragments  # validate early
         _ = self.nce
+        scoring_model_path = self.scoring_model_path
+        if scoring_model_path is not None and not scoring_model_path.is_file():
+            raise FileNotFoundError(f"Scoring model not found: {scoring_model_path}")
 
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -212,6 +215,18 @@ class SearchConfig:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
             raise ValueError(f"fragment.nce must be a positive number, got {value!r}")
         return value
+
+    @property
+    def scoring_model_path(self) -> Path | None:
+        """Scoring model (encoder + classifier head) used instead of the
+        bundled delpi.unified.pth, from ``scoring_model_path``.
+
+        An exported .pth or a Lightning training checkpoint (.ckpt), loaded
+        without export; an internal option for ablation tests. None (default)
+        uses the bundled model.
+        """
+        value = self.config.get("scoring_model_path")
+        return None if value is None else Path(value)
 
     @property
     def enable_mbr(self) -> bool:

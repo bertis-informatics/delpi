@@ -50,7 +50,11 @@ class BaseSearchEngine(ABC):
         self.state = state
 
     def _load_model(self) -> DelPiModel:
-        model_path = MODEL_DIR / f"delpi.unified.pth"
+        model_path = self.search_config.scoring_model_path
+        if model_path is None:
+            model_path = MODEL_DIR / "delpi.unified.pth"
+        else:
+            logger.info(f"Scoring model: {model_path}")
         if not model_path.exists():
             raise FileNotFoundError(f"Model file not found: {model_path}")
         model = DelPiModel.load(model_path).to(self.device)

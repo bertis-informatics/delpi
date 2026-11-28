@@ -9,7 +9,8 @@ The file is a plain dict::
     }
 
 Used by DelPiModel, DelPiClassifier, Ms2SpectrumPredictor and
-RetentionTimePredictor.
+RetentionTimePredictor. :func:`load_model` also reads a Lightning training
+checkpoint (.ckpt) directly, e.g. to search with a model that is not exported.
 """
 
 from datetime import datetime, timezone
@@ -43,8 +44,7 @@ def save_model(
     from delpi import __version__ as code_version
 
     target_cls = inference_cls or type(model)
-    init_argnames = target_cls.__init__.__code__.co_varnames
-    hparams = {k: v for k, v in model.hparams.items() if k in init_argnames}
+    hparams = _init_hparams(target_cls, model.hparams)
 
     if inference_cls is not None:
         ref_keys = set(inference_cls(**hparams).state_dict().keys())
@@ -70,14 +70,28 @@ def save_model(
     torch.save(payload, save_path)
 
 
+def _init_hparams(cls: Type[nn.Module], hparams: dict) -> dict:
+    """The entries of ``hparams`` that are ``cls.__init__`` arguments."""
+    init_argnames = cls.__init__.__code__.co_varnames
+    return {k: v for k, v in hparams.items() if k in init_argnames}
+
+
 def load_model(cls: Type[T], path: str | Path) -> T:
-    """Load a model exported by :func:`save_model`, in eval mode on CPU, with
-    ``meta`` attached as an attribute.
+    """Load a model exported by :func:`save_model`, or ``cls`` from a Lightning
+    training checkpoint (.ckpt), in eval mode on CPU, with ``meta`` attached
+    as an attribute.
+
+    From a Lightning checkpoint, only the hyperparameters that are
+    ``cls.__init__`` arguments and the ``state_dict`` entries of ``cls`` are
+    used; training-only entries (e.g. teacher weights) are ignored.
 
     Raises:
-        ValueError: ``meta["model_name"]`` differs from ``cls.__name__``.
+        ValueError: ``meta["model_name"]`` differs from ``cls.__name__``, or a
+            Lightning checkpoint lacks weights of ``cls``.
     """
-    payload = torch.load(Path(path), weights_only=True)
+    payload = torch.load(Path(path), map_location="cpu", weights_only=True)
+    if "state_dict" in payload and "model_state_dict" not in payload:
+        return _load_lightning_checkpoint(cls, payload, path)
     meta = payload.get("meta", {})
 
     saved_name = meta.get("model_name")
@@ -96,5 +110,27 @@ def load_model(cls: Type[T], path: str | Path) -> T:
     model = cls(**payload["hyper_parameters"])
     model.load_state_dict(payload["model_state_dict"])
     model.meta = meta
+    model.eval()
+    return model
+
+
+def _load_lightning_checkpoint(cls: Type[T], payload: dict, path: str | Path) -> T:
+    hparams = payload.get("hyper_parameters", {})
+    model = cls(**_init_hparams(cls, hparams))
+    state = payload["state_dict"]
+    keys = model.state_dict().keys()
+    missing = [k for k in keys if k not in state]
+    if missing:
+        raise ValueError(
+            f"{path!s} lacks {len(missing)} {cls.__name__} weights, "
+            f"e.g. {missing[:3]}"
+        )
+    model.load_state_dict({k: state[k] for k in keys})
+    model.meta = {
+        "model_name": cls.__name__,
+        "checkpoint_path": str(path),
+        "checkpoint_epoch": payload.get("epoch"),
+        "input_schema_version": hparams.get("input_schema_version"),
+    }
     model.eval()
     return model
