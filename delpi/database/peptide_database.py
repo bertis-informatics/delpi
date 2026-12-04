@@ -7,6 +7,7 @@ import torch
 from delpi.lcms.base_ion_type import BaseIonType
 from delpi.chem.amino_acid import AminoAcid
 from delpi.chem.modification_param import ModificationParam
+from delpi.constants import DEFAULT_NCE
 from delpi.database.fasta_parser import FastaParser
 from delpi.database.enzyme import (
     Enzyme,
@@ -18,7 +19,10 @@ from delpi.database.enzyme import (
 from delpi.database.decoy_generator import DecoyGenerator
 from delpi.database.modification_handler import ModificationHandler
 from delpi.database.precursor_generator import PrecursorGenerator
-from delpi.database.spec_lib_generator import SpectralLibGenerator
+from delpi.database.spec_lib_generator import (
+    DEFAULT_BATCH_SIZE,
+    SpectralLibGenerator,
+)
 from delpi.database.utils import create_peptidoform_df, il_normalized_sequence_expr
 from delpi.search.progress import ProgressTracker
 from delpi.utils.yaml_file import load_yaml, save_yaml
@@ -27,17 +31,15 @@ PEPTIDE_SEQ_REGEX = rf"^[{AminoAcid.peptide_n_term}{AminoAcid.protein_n_term}]?[
 
 
 def merge_il_variants(peptide_df: pl.DataFrame) -> pl.DataFrame:
-    """Merge peptides whose sequences differ only by I/L.
+    """Merge peptides whose sequences differ only by I/L (identical masses).
 
-    I and L have the same residue mass, so such peptides have identical
-    precursor and fragment masses and the search cannot tell them apart.
-    Each group keeps one sequence, the variant found in the most proteins
-    (then the alphabetically first), and the union of the group's
-    `protein_index`. A protein-terminal marker is kept if any variant is
-    protein-terminal (the same rule digestion uses). Groups keep the order of
-    their first peptide, so peptides without an I/L variant are unchanged.
+    Each group keeps the variant found in the most proteins (then the
+    alphabetically first) and the union of ``protein_index``. An end is
+    protein-terminal if it is in any variant, as in digestion. Groups keep the
+    order of their first peptide, so peptides without an I/L variant are
+    unchanged.
 
-    `peptide_df` holds digested target peptides: ``peptide`` (one terminal
+    ``peptide_df`` holds digested target peptides: ``peptide`` (one terminal
     marker on each side), ``protein_index`` and ``sequence_length``.
     """
     core = pl.col("peptide").str.slice(1, pl.col("peptide").str.len_chars() - 2)
@@ -135,8 +137,9 @@ class PeptideDatabase:
         progress: ProgressTracker = None,
         save_dir: Union[str, Path] = None,
         precursor_chunk_size: int = None,
-        batch_size: int = 512,
+        batch_size: int = DEFAULT_BATCH_SIZE,
         min_intensity: float = 0.01,
+        nce: float = DEFAULT_NCE,
         *args,
         **kwargs,
     ) -> Self:
@@ -148,7 +151,6 @@ class PeptideDatabase:
         parser = FastaParser(fasta_file)
         sequence_df = parser.parse().with_row_index("protein_index")
 
-        # digest FASTA sequences
         enzyme_ = Enzyme(
             name=enzyme,
             min_len=min_len,
@@ -170,10 +172,8 @@ class PeptideDatabase:
         # one target peptide per I/L-equivalent sequence (indistinguishable by mass)
         peptide_df = merge_il_variants(peptide_df)
 
-        # Parse modification params early (cheap/side-effect-free) so the
-        # decoy generator can make variable-modification-aware mutation
-        # position choices; `mod_handler.apply(...)` is still called below,
-        # in its original place.
+        # created before decoy generation so mutation decoys can respect
+        # variable modifications; applied below
         mod_handler = ModificationHandler(mod_param_set, max_mods=max_mods)
 
         # generate decoy peptides
@@ -212,6 +212,7 @@ class PeptideDatabase:
             max_fragment_mz=max_fragment_mz,
             apply_phospho=mod_handler.has_phospho,
             min_intensity=min_intensity,
+            nce=nce,
             device=device,
         )
         # precursor_df gains speclib_offset/speclib_rows (variable fragment rows).
@@ -353,17 +354,10 @@ class PeptideDatabase:
             # "protein_index",
         ],
     ) -> pl.DataFrame:
-        """Helpers to join pmsm_df with database tables.
+        """Left-join database columns onto pmsm_df by precursor_index.
 
-        Args:
-            db_dir (Path): _description_
-            pmsm_df (pl.DataFrame): _description_
-            precursor_columns (List[str], optional): _description_. Defaults to [ "precursor_charge", "precursor_mz", ].
-            modification_columns (List[str], optional): _description_. Defaults to [ "mod_ids", "mods", "mod_sites", "precursor_mass", "ref_rt", ].
-            peptide_columns (List[str], optional): _description_. Defaults to [ "peptide", "sequence_length", "is_decoy", ].
-
-        Returns:
-            pl.DataFrame: _description_
+        The *_columns lists name the columns taken from precursor_df,
+        modification_df and peptide_df in ``db_dir``.
         """
 
         precursor_df = pl.scan_parquet(db_dir / "precursor_df.parquet")
@@ -406,8 +400,7 @@ class PeptideDatabase:
         Like :meth:`join`, but also attaches a semicolon-joined ``fasta_id``
         column per precursor, derived from the protein sequence database.
         """
-        # Columns added by the join — drop them first if already present to
-        # avoid polars creating duplicate (_right) columns.
+        # drop columns the join adds, so polars does not create *_right duplicates
         _join_added = {
             "peptidoform_index",
             "peptide_index",

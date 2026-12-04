@@ -1,3 +1,4 @@
+from functools import cached_property
 from pathlib import Path
 
 import polars as pl
@@ -9,7 +10,13 @@ from delpi.database.utils import create_peptidoform_df
 from delpi.chem.averagine import get_precursor_lib_df
 from delpi.lcms.base_spectra import _readonly
 from delpi.utils.yaml_file import load_yaml
-from delpi.constants import MAX_FRAGMENTS
+from delpi.constants import (
+    DEFAULT_FRAGMENT_ISOTOPES,
+    DEFAULT_PRECURSOR_ISOTOPES,
+    FRAGMENT_ISOTOPE_INDICES,
+    MAX_FRAGMENTS,
+    PRECURSOR_ISOTOPE_INDICES,
+)
 from delpi.database.spec_lib_schema import (
     SPECLIB_SCHEMA,
     fragment_offsets,
@@ -22,9 +29,18 @@ class SpectralLibReader:
         self,
         peptide_db_path: str,
         max_fragments: int | None = None,
-        max_precursor_isotopes: int = 3,
-        max_fragment_isotopes: int = 2,
+        max_precursor_isotopes: int = DEFAULT_PRECURSOR_ISOTOPES,
+        max_fragment_isotopes: int = DEFAULT_FRAGMENT_ISOTOPES,
     ) -> None:
+        # Isotope rows are the first entries of PRECURSOR/FRAGMENT_ISOTOPE_INDICES.
+        if not 1 <= max_precursor_isotopes <= len(PRECURSOR_ISOTOPE_INDICES):
+            raise ValueError(
+                f"max_precursor_isotopes must be in [1, {len(PRECURSOR_ISOTOPE_INDICES)}]"
+            )
+        if not 1 <= max_fragment_isotopes <= len(FRAGMENT_ISOTOPE_INDICES):
+            raise ValueError(
+                f"max_fragment_isotopes must be in [1, {len(FRAGMENT_ISOTOPE_INDICES)}]"
+            )
 
         self.peptide_db_path = Path(peptide_db_path)
         self.max_fragment_isotopes = max_fragment_isotopes
@@ -44,7 +60,8 @@ class SpectralLibReader:
             raise ValueError("max_fragments must be an integer in [1, 255].")
         self.max_fragments = max_fragments
 
-        # load precursor_df and modification_df in memory
+        # precursor_df stays lazy (sliced per read); peptide/modification_df are
+        # loaded in memory
         precursor_scan = pl.scan_parquet(self.peptide_db_path / "precursor_df.parquet")
         precursor_schema = precursor_scan.collect_schema()
         if any(
@@ -166,10 +183,9 @@ class SpectralLibReader:
             max_precursor_isotopes=self.max_precursor_isotopes,
             max_fragment_isotopes=self.max_fragment_isotopes,
             ## peptide data
-            # Read-only (no copy) keeps the numpy array type stable for numba;
-            # otherwise polars' readonly zero-copy views vs. copies are seen
-            # as distinct types, forcing repeated njit recompilation. None of
-            # the njit code writes to these fields, so no copy is needed.
+            # all read-only, so numba sees one array type whether polars returned
+            # a zero-copy view or a copy (no njit recompiles); njit never writes
+            # these
             peptide_is_decoy_arr=_readonly(self.peptide_df["is_decoy"].to_numpy()),
             peptide_seq_len_arr=_readonly(
                 self.peptide_df["sequence_length"].to_numpy()
@@ -214,20 +230,33 @@ class SpectralLibReader:
 
         return speclib_container
 
+    @cached_property
+    def _precursor_mz_arr(self) -> np.ndarray:
+        # precursor_df is sorted by precursor_mz; precursor_index is the row.
+        df = self.all_precursor_df.select("precursor_mz").collect()
+        return df.to_series().to_numpy()
+
     def _get_index_range_by_mz(
         self, min_precursor_mz: float, max_precursor_mz: float
     ) -> tuple:
-        return (
-            self.all_precursor_df.filter(
-                pl.col("precursor_mz").is_between(min_precursor_mz, max_precursor_mz)
-            )
-            .select(
-                min_idx=pl.col("precursor_index").min(),
-                max_idx=pl.col("precursor_index").max(),
-            )
-            .collect()
-            .row(0)
-        )
+        """Precursors with min <= precursor_mz <= max, by binary search.
+
+        A full filter took ~0.14 s (human_global) to ~1.1 s (human_phospho) per
+        window. Bounds are cast to the column dtype (a mixed-dtype searchsorted
+        copies the column) and rounded inward to match a float64 comparison.
+        """
+        mz = self._precursor_mz_arr
+        lower = mz.dtype.type(min_precursor_mz)
+        if lower < min_precursor_mz:
+            lower = np.nextafter(lower, mz.dtype.type(np.inf))
+        upper = mz.dtype.type(max_precursor_mz)
+        if upper > max_precursor_mz:
+            upper = np.nextafter(upper, mz.dtype.type(-np.inf))
+        start = int(np.searchsorted(mz, lower, side="left"))
+        stop = int(np.searchsorted(mz, upper, side="right"))
+        if start >= stop:
+            return None, None
+        return start, stop - 1
 
     def read_by_mz_range(
         self, min_precursor_mz: float, max_precursor_mz: float

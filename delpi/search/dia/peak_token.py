@@ -6,9 +6,7 @@ from delpi.database.numba.spec_lib_container import TheoreticalPeakContainer
 from delpi.model.input import TheoPeakInput, ExpPeakInput
 from delpi.search.dia.peak_group import PeakIndexContainer
 from delpi.utils.peak import find_peak_index
-from delpi.constants import RT_WINDOW_RADIUS
-
-MAX_EXP_PEAK_TOKENS = 512
+from delpi.constants import MAX_EXP_PEAK_TOKENS, RT_WINDOW_RADIUS
 
 THEO_TOKEN_DIM = len(TheoPeakInput)
 EXP_TOKEN_DIM = len(ExpPeakInput)
@@ -17,6 +15,7 @@ THEO_PRED_INTENSITY_IDX = TheoPeakInput.PRED_INTENSITY.index
 THEO_MZ_IDX = TheoPeakInput.MZ.index
 THEO_IS_PRECURSOR_IDX = TheoPeakInput.IS_PRECURSOR.index
 THEO_IS_PREFIX_IDX = TheoPeakInput.IS_PREFIX.index
+THEO_IS_MODLOSS_IDX = TheoPeakInput.IS_MODLOSS.index
 THEO_CHARGE_IDX = TheoPeakInput.CHARGE.index
 THEO_ISOTOPE_INDEX_IDX = TheoPeakInput.ISOTOPE_INDEX.index
 THEO_CLEAVAGE_INDEX_IDX = TheoPeakInput.CLEAVAGE_INDEX.index
@@ -27,6 +26,7 @@ EXP_AB_IDX = ExpPeakInput.AB.index
 EXP_Z_SCORE_IDX = ExpPeakInput.Z_SCORE.index
 EXP_IS_PRECURSOR_IDX = ExpPeakInput.IS_PRECURSOR.index
 EXP_IS_PREFIX_IDX = ExpPeakInput.IS_PREFIX.index
+EXP_IS_MODLOSS_IDX = ExpPeakInput.IS_MODLOSS.index
 EXP_CHARGE_IDX = ExpPeakInput.CHARGE.index
 EXP_ISOTOPE_INDEX_IDX = ExpPeakInput.ISOTOPE_INDEX.index
 EXP_MS_LEVEL_IDX = ExpPeakInput.MS_LEVEL.index
@@ -55,6 +55,7 @@ def get_x_theo(theo_peaks: TheoreticalPeakContainer, x_theo: np.ndarray = None):
     x_theo[:m, THEO_MZ_IDX] = theo_peaks.precursor_mz_arr
     x_theo[:m, THEO_IS_PRECURSOR_IDX] = 1.0
     x_theo[:m, THEO_IS_PREFIX_IDX] = 0.0
+    x_theo[:m, THEO_IS_MODLOSS_IDX] = 0.0
     x_theo[:m, THEO_CHARGE_IDX] = nb.float32(theo_peaks.precursor_charge)
     x_theo[:m, THEO_ISOTOPE_INDEX_IDX] = theo_peaks.precursor_isotope_index_arr
     x_theo[:m, THEO_CLEAVAGE_INDEX_IDX] = 0.0
@@ -66,10 +67,11 @@ def get_x_theo(theo_peaks: TheoreticalPeakContainer, x_theo: np.ndarray = None):
     cleavage_index_arr = theo_peaks.fragment_cleavage_index_arr
 
     x_theo[m:n, THEO_PRED_INTENSITY_IDX] = theo_peaks.fragment_intensity_arr
-    # only monoisotopic peaks
+    # only monoisotopic peaks (fragment_mz_arr row 0 is M)
     x_theo[m:n, THEO_MZ_IDX] = theo_peaks.fragment_mz_arr[0]
     x_theo[m:n, THEO_IS_PRECURSOR_IDX] = 0.0
     x_theo[m:n, THEO_IS_PREFIX_IDX] = theo_peaks.fragment_is_prefix_arr
+    x_theo[m:n, THEO_IS_MODLOSS_IDX] = theo_peaks.fragment_is_modloss_arr
     x_theo[m:n, THEO_CHARGE_IDX] = theo_peaks.fragment_charge_arr
     x_theo[m:n, THEO_ISOTOPE_INDEX_IDX] = 0.0
     x_theo[m:n, THEO_CLEAVAGE_INDEX_IDX] = cleavage_index_arr
@@ -109,6 +111,8 @@ def _set_x_exp(
     ind_count = 0
     # quant_peak_count = 0
     max_ab = 0.0
+    # the candidate frame; time_index is the signed scan offset from it
+    center_frame_index = (min_frame_index + max_frame_index) // 2
     for theo_i_, (st, ed) in enumerate(zip(st_indices, ed_indices)):
         theo_mz = mz_arr[theo_i_]
         if is_precursor:
@@ -116,13 +120,17 @@ def _set_x_exp(
             theo_charge = theo_peaks.precursor_charge
             theo_isotope_index = theo_peaks.precursor_isotope_index_arr[theo_i]
             theo_is_prefix = False
+            theo_is_modloss = False
             theo_cleavage_index = 0.0
             theo_rev_cleavage_index = 0.0
         else:
             theo_i = theo_i_ % num_fragments
-            theo_isotope_index = theo_i_ // num_fragments
+            theo_isotope_index = theo_peaks.fragment_isotope_index_arr[
+                theo_i_ // num_fragments
+            ]
             theo_charge = theo_peaks.fragment_charge_arr[theo_i]
             theo_is_prefix = theo_peaks.fragment_is_prefix_arr[theo_i]
+            theo_is_modloss = theo_peaks.fragment_is_modloss_arr[theo_i]
             theo_cleavage_index = theo_peaks.fragment_cleavage_index_arr[theo_i]
             theo_rev_cleavage_index = seq_len - 2 - theo_cleavage_index
 
@@ -130,10 +138,14 @@ def _set_x_exp(
             fn = peak_df.frame_num_arr[exp_i]
             fi = frame_num_map.frame_num_to_index_arr[fn]
             if (fi >= min_frame_index) and (fi <= max_frame_index):
+                # Tokens past the buffer are dropped; find_peak_groups caps
+                # the token count the same way, and M-1 tokens come last.
+                if counter >= x_exp.shape[0]:
+                    break
                 mz = peak_df.mz_arr[exp_i]
                 ab = peak_df.ab_arr[exp_i]
                 z_score = peak_df.z_score_arr[exp_i]
-                time_index = fi - min_frame_index
+                time_index = fi - center_frame_index
                 max_ab = max(ab, max_ab)
                 x_exp[counter, EXP_MZ_ERROR_IDX] = (
                     (mz - theo_mz) / theo_mz * (1e6 / mz_tol)
@@ -142,6 +154,7 @@ def _set_x_exp(
                 x_exp[counter, EXP_Z_SCORE_IDX] = z_score
                 x_exp[counter, EXP_IS_PRECURSOR_IDX] = is_precursor
                 x_exp[counter, EXP_IS_PREFIX_IDX] = theo_is_prefix
+                x_exp[counter, EXP_IS_MODLOSS_IDX] = theo_is_modloss
                 x_exp[counter, EXP_CHARGE_IDX] = theo_charge
                 x_exp[counter, EXP_ISOTOPE_INDEX_IDX] = theo_isotope_index
                 x_exp[counter, EXP_MS_LEVEL_IDX] = ms_level
@@ -149,15 +162,19 @@ def _set_x_exp(
                 x_exp[counter, EXP_REV_CLEAVAGE_INDEX_IDX] = theo_rev_cleavage_index
                 x_exp[counter, EXP_TIME_INDEX_IDX] = time_index
 
-                # theoretical-intensity rank of this fragment (0 = library's most
-                # intense predicted fragment for this precursor), for any
-                # isotope; get_xic_array filters to monoisotopic via x_exp itself
+                # library intensity rank of the fragment (0 = most intense), set
+                # for every isotope; get_xic_array filters isotopes
                 if (x_rank is not None) and (is_precursor == False):
                     x_rank[counter] = num_fragments - theo_i - 1
 
-                # matched peak indices over the whole RT window, for
-                # peak-sharing clustering (delpi.search.clustering)
-                if (x_ind is not None) and (ind_count < x_ind.shape[0]):
+                # matched M/M+1 peak indices over the whole RT window, for
+                # peak-sharing clustering (delpi.search.clustering); M-1
+                # peaks are other ions' evidence, not this PmSM's
+                if (
+                    (x_ind is not None)
+                    and (theo_isotope_index >= 0)
+                    and (ind_count < x_ind.shape[0])
+                ):
                     x_ind[ind_count] = exp_i
                     ind_count += 1
                 counter += 1
@@ -192,7 +209,7 @@ def get_x_exp(
 
     if x_exp is None:
         x_exp = np.empty(
-            (512, EXP_TOKEN_DIM),
+            (MAX_EXP_PEAK_TOKENS, EXP_TOKEN_DIM),
             dtype=np.float32,
         )
 
@@ -265,7 +282,6 @@ def get_x_exp(
         x_rank=x_rank,
     )
 
-    # ms2_scale is the fragment-ion max ab used to rescale x_exp's AB column
-    # (normalized to max 1) back to absolute intensity -- see get_ms1_area and
-    # get_pmsm_median_intensity, which are the only consumers of ms2_scale.
+    # ms1_scale / ms2_scale: max ab of the MS1 precursor / fragment peaks, to undo
+    # the AB normalization (get_ms1_area / get_xic_array, get_pmsm_median_intensity)
     return x_exp[:counter], ms1_scale, ms2_scale

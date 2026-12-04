@@ -7,6 +7,10 @@ import torch
 
 from delpi.lcms.base_ion_type import BaseIonType
 from delpi.database.peptide_database import PeptideDatabase
+from delpi.database.spec_lib_generator import (
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_PRECURSOR_CHUNK_SIZE,
+)
 from delpi.search.config import SearchConfig
 from delpi.search.progress import CallbackProgressTracker, TqdmProgressTracker
 from delpi.utils.log_config import configure_logging
@@ -19,7 +23,7 @@ logger = logging.getLogger(__name__)
 def build_database(
     search_config: SearchConfig,
     device: torch.device,
-    batch_size: int = 512,
+    batch_size: int = DEFAULT_BATCH_SIZE,
     progress_queue=None,
 ):
     use_tqdm = progress_queue is None
@@ -70,9 +74,10 @@ def build_database(
             suffix_ion_type=BaseIonType.Y,
             max_fragments=search_config["fragment"].get("max_fragments", MAX_FRAGMENTS),
             min_intensity=search_config["fragment"].get("min_intensity", 0.01),
+            nce=search_config.nce,
             device=device,
             use_multiprocessing=True,
-            precursor_chunk_size=65_536,
+            precursor_chunk_size=DEFAULT_PRECURSOR_CHUNK_SIZE,
             save_dir=db_dir,
             batch_size=batch_size,
             progress=progress,
@@ -84,17 +89,17 @@ def build_database(
         progress.complete()
         progress.close()
         if progress_queue is not None:
-            progress_queue.put(None)  # sentinel — tells parent we're done
+            progress_queue.put(None)  # sentinel: the build is done
 
 
 def build_database_in_subprocess(
     search_config: SearchConfig,
     device: torch.device,
-    batch_size: int = 512,
+    batch_size: int = DEFAULT_BATCH_SIZE,
     progress: CallbackProgressTracker = None,
 ):
-    # Use 'spawn' instead of 'fork' to avoid deadlocks with Numba's threading
-    # when the main process is already multi-threaded (e.g., from Numba JIT compilation)
+    # forkserver/spawn, not fork: forking a process that already runs numba
+    # threads can deadlock
     from delpi.utils.mp import get_multiprocessing_context
 
     mp_ctx = get_multiprocessing_context()
@@ -109,7 +114,7 @@ def build_database_in_subprocess(
     logger.debug(f"Start a child process (PID: {p.pid})")
 
     if progress_queue is not None:
-        # Drain snapshots from the child and forward to the caller's tracker
+        # forward the child's snapshots to the caller's tracker
         while True:
             try:
                 snapshot = progress_queue.get(timeout=1.0)

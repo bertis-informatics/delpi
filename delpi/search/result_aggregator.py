@@ -15,9 +15,7 @@ from delpi.constants import QUANT_FRAGMENTS, RT_WINDOW_LEN
 class ResultsAggregator:
 
     def __init__(self, db_dir: Path, search_config: SearchConfig = None):
-        """
-        result_manager_factory: callable(h5_path:str) -> ResultManager instance
-        """
+        """With `search_config`, registers a ResultManager for every input run."""
         self.db_dir = db_dir
         self._results_dict: Dict[int, ResultManager] = dict()
 
@@ -57,12 +55,10 @@ class ResultsAggregator:
         return float(np.mean(values))
 
     def get_tl_label_df(self, tl_ms2_h5_path: Path) -> pl.DataFrame:
-        """Build the transfer-learning label DataFrame from the shared
-        ``transfer_learning_ms2.h5`` file (see
-        :class:`~delpi.search.tl.data_prep.TransferLearningDataPreparator`).
+        """Transfer-learning labels (seq_len, index, precursor_index) from the
+        shared ``transfer_learning_ms2.h5``.
 
-        The file is grouped as ``/<seq_len>/<array>`` (all runs share the
-        same arrays; there is no per-run grouping).
+        The file is grouped as ``/<seq_len>/<array>``, with all runs pooled.
         """
         tl_ms2_h5_path = Path(tl_ms2_h5_path)
         if not tl_ms2_h5_path.exists():
@@ -93,9 +89,8 @@ class ResultsAggregator:
     def get_tl_data(
         self, tl_ms2_h5_path: Path, data_keys: List[str]
     ) -> Dict[int, Dict[str, np.ndarray]]:
-        """Load all transfer-learning data from the shared HDF5 file into
-        memory as a single dict keyed by sequence length (there is no
-        per-run grouping)."""
+        """Load the shared transfer-learning HDF5 into memory, keyed by sequence
+        length (runs pooled)."""
         data_dict: Dict[int, Dict[str, np.ndarray]] = {}
 
         tl_ms2_h5_path = Path(tl_ms2_h5_path)
@@ -162,34 +157,6 @@ class ResultsAggregator:
         #     peptide_columns=["is_decoy"],
         # )
         return pmsm_df
-
-    def load_features(
-        self,
-        pmsm_df: pl.DataFrame,
-        group_key: str = "second_results",
-        feature_dim: int = 193,
-    ) -> np.ndarray:
-
-        feature_arr = np.empty((pmsm_df.shape[0], feature_dim), dtype=np.float32)
-
-        pmsm_df = pmsm_df.with_row_index("index_")
-        for run_index, result_manager in self._results_dict.items():
-            sub_df = pmsm_df.filter(pl.col("run_index") == run_index)
-            if sub_df.shape[0] == 0:
-                continue
-
-            # NOTE: feature_arr[sub_df["index_"]] uses advanced indexing and returns
-            # a copy, so writing into it does not update feature_arr in-place.
-            # Load per-run features and assign back explicitly to preserve row order.
-            run_feature_arr = result_manager.load_features(
-                group_key,
-                feature_dim=feature_dim,
-            )
-            out_idx = sub_df["index_"].to_numpy()
-            row_idx = sub_df["pmsm_index"].to_numpy()
-            feature_arr[out_idx] = run_feature_arr[row_idx]
-
-        return feature_arr
 
     def get_search_results(
         self,

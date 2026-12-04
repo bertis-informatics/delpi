@@ -1,9 +1,6 @@
-"""
-DDA Search Engine for DelPi
+"""DDA search engine."""
 
-This module provides the DDA-specific search engine implementation.
-"""
-
+import os
 import time
 import logging
 from collections import defaultdict
@@ -28,33 +25,32 @@ from delpi.search.progress.tracker import ProgressTracker
 from delpi.search.progress.dummy_tracker import DummyProgressTracker
 from delpi.search.dda.peak_group import find_peak_groups
 from delpi.search.dda.batch_generator import count_total_batches, generate_batches
-from delpi.search.clustering import cluster_by_peak_sharing, compact_peak_indices
+from delpi.search.peak_nms import peak_nms_clusters
 from delpi.search.dia.lfq_utils import get_ms1_area_dda, get_pmsm_median_intensity
 from delpi.utils.device_ctx import make_inference_contexts
 from delpi.utils.prefetch import Prefetcher, pin_numpy_tuple
-from delpi.constants import ISOLATION_LOWER_TOL, ISOLATION_UPPER_TOL
+from delpi.constants import (
+    ISOLATION_LOWER_TOL,
+    ISOLATION_UPPER_TOL,
+    MAX_EXP_PEAK_TOKENS,
+)
 from delpi.model.input import THEORETICAL_PEAK, EXPERIMENTAL_PEAK
 
 logger = logging.getLogger(__name__)
 
 LOGIT_CUTOFF = -1.0
 TOPK_PER_PRECURSOR = 10
+# PmSM RT bins on each side of the center scan (default 4 = 9 bins).
+# Ablation: DELPI_DDA_RT_WINDOW_RADIUS=0 keeps only the center MS1/MS2 scan.
+RT_WINDOW_RADIUS = int(os.environ.get("DELPI_DDA_RT_WINDOW_RADIUS") or 4)
 
 
 class DDASearchEngine(BaseSearchEngine):
-    """
-    Data-Dependent Acquisition (DDA) search engine implementation.
+    """DDA search engine.
 
-    This engine implements the DDA-specific search pipeline:
-    1. MS2 peak grouping and precursor isolation
-    2. Fragment database matching with mass tolerance
-    3. Deep learning-based peptide-spectrum match scoring
-    4. Retention time calibration and prediction
-    5. Match clustering to resolve shared peaks
-
-    The engine processes DDA data by isolation windows, grouping peaks
-    into precursor-fragment relationships and scoring them using a
-    trained neural network model.
+    Per isolation window, matches library precursors to MS2 spectra, scores the
+    peak groups with the DelPi model, and clusters PmSMs that share center-spectrum
+    peaks. RT calibration is fitted after the search.
     """
 
     def __init__(
@@ -108,6 +104,9 @@ class DDASearchEngine(BaseSearchEngine):
                 rt_window_half,
                 isolation_lower_tol_in_da=ISOLATION_LOWER_TOL,
                 isolation_upper_tol_in_da=ISOLATION_UPPER_TOL,
+                ms1_mass_tol=ms1_tol,
+                ms2_mass_tol=ms2_tol,
+                rt_window_radius=RT_WINDOW_RADIUS,
                 topk=peak_group_topk,
                 min_search_fragments=search_config.min_search_fragments,
             )
@@ -131,10 +130,8 @@ class DDASearchEngine(BaseSearchEngine):
 
         if progress is None:
             progress = DummyProgressTracker()
-        # portion=0: this child reports its own bar but does NOT advance the
-        # parent automatically. _search_spectra is invoked once per
-        # (ms2_map, speclib chunk); the parent (which counts ms2_maps) is
-        # advanced manually in _perform_full_search when an ms2_map completes.
+        # portion=0: called once per (ms2_map, speclib chunk); the parent counts
+        # ms2_maps and is advanced in _perform_full_search.
         batch_progress = progress.create_child("PmSMs", total=total_batches, portion=0)
 
         results = defaultdict(list)
@@ -176,10 +173,8 @@ class DDASearchEngine(BaseSearchEngine):
                 results["frame_num"].append(frame_num_arr)
                 results["logit"].append(logits)
                 results["features"].append(x_feature)
-                # used only for clustering in _flush; not written to the result file
-                peak_count, peak_index = compact_peak_indices(x_ind)
-                results["fragment_peak_count"].append(peak_count)
-                results["fragment_peak_index"].append(peak_index)
+                # center-spectrum peak indices, stored for peak NMS
+                results["center_peak_index"].append(x_ind)
                 results["observed_rt"].append(observed_rt)
 
                 x_exp = x_exp_t.numpy()[mask]
@@ -187,7 +182,7 @@ class DDASearchEngine(BaseSearchEngine):
                 ms1_scale_arr = ms1_scale_t.numpy()[mask]
                 ms2_scale_arr = ms2_scale_t.numpy()[mask]
 
-                # cheap scalar per PmSM -- always saved, regardless of save_quant
+                # cheap, so saved even without save_quant
                 results["median_intensity"].append(
                     get_pmsm_median_intensity(x_exp, x_rank, ms2_scale_arr)
                 )
@@ -233,19 +228,23 @@ class DDASearchEngine(BaseSearchEngine):
         else:
             lc_peak_width = run.estimate_LC_fwhm() * 1.69
 
-        rt_window_half = lc_peak_width * 0.5  # in terms of seconds
+        rt_window_half = lc_peak_width * 0.5  # seconds
         self.lc_peak_width = lc_peak_width
 
         ms1_meta_df = run.ms1_map.get_meta_container()
         ms1_peak_df = run.ms1_map.get_peak_container()
 
         X_theo_tensor = torch.empty(
-            (batch_size, 19, len(THEORETICAL_PEAK)),
+            (
+                batch_size,
+                speclib_reader.max_fragments + speclib_reader.max_precursor_isotopes,
+                len(THEORETICAL_PEAK),
+            ),
             dtype=torch.float16,
             device=self.device,
         )
         X_exp_tensor = torch.rand(
-            (batch_size, 512, len(EXPERIMENTAL_PEAK)),
+            (batch_size, MAX_EXP_PEAK_TOKENS, len(EXPERIMENTAL_PEAK)),
             dtype=torch.float16,
             device=self.device,
         )
@@ -275,6 +274,9 @@ class DDASearchEngine(BaseSearchEngine):
                             rt_window_half,
                             isolation_lower_tol_in_da=ISOLATION_LOWER_TOL,
                             isolation_upper_tol_in_da=ISOLATION_UPPER_TOL,
+                            ms1_mass_tol=search_config["ms1_mass_tol_in_ppm"],
+                            ms2_mass_tol=search_config["ms2_mass_tol_in_ppm"],
+                            rt_window_radius=RT_WINDOW_RADIUS,
                             topk=TOPK_PER_PRECURSOR,
                             min_search_fragments=min_search_fragments,
                         )
@@ -285,9 +287,10 @@ class DDASearchEngine(BaseSearchEngine):
                     k: np.concatenate([r[k] for r in chunk_results])
                     for k in chunk_results[0]
                 }
-                cluster_arr = cluster_by_peak_sharing(
-                    merged.pop("fragment_peak_count"),
-                    merged.pop("fragment_peak_index"),
+                # pairwise peak NMS over pre-trained logits: a head plus the PmSMs
+                # sharing >= 50% of their center peaks with it (used by cluster_gap)
+                cluster_arr = peak_nms_clusters(
+                    merged["logit"], merged["center_peak_index"]
                 )
                 merged["cluster"] = cluster_arr + cluster_count
                 cluster_count += 1 + np.max(cluster_arr)
@@ -309,7 +312,7 @@ class DDASearchEngine(BaseSearchEngine):
                             prev_ms2_map, chunk_results, cluster_count
                         )
                         chunk_results = []
-                    # Previous ms2_map fully processed -> advance parent by 1.
+                    # previous ms2_map done
                     progress.advance(1)
                 prev_ms2_map = ms2_map
 
@@ -352,29 +355,24 @@ class DDASearchEngine(BaseSearchEngine):
     def perform_search(
         self, lcms_data: MassSpecData, progress: ProgressTracker = None
     ) -> ResultManager:
-        """
-        Perform the DDA search pipeline.
-
-        Args:
-            search_config: Search configuration
-            lcms_data: DDA LC-MS/MS data
-            progress: Progress tracker for reporting status
-
-        Returns:
-            ResultManager with search results
-        """
+        """Run the DDA search pipeline on `lcms_data`."""
         if progress is None:
             progress = DummyProgressTracker()
 
-        # Data preparation (20% of overall)
         prep_progress = progress.create_child("Data-Prep", total=1, portion=10)
         run = DDARun(lcms_data)
         run = run.prepare(num_groups=128)
         prep_progress.complete()
         logger.info("DDA data prepared")
 
-        # Full search (70% of overall)
         st_t = time.perf_counter()
+        if RT_WINDOW_RADIUS == 0:
+            logger.warning(
+                "DELPI_DDA_RT_WINDOW_RADIUS=0: single-scan ablation, "
+                "PmSMs use only the center MS1/MS2 scan"
+            )
+        elif RT_WINDOW_RADIUS != 4:
+            logger.warning(f"DELPI_DDA_RT_WINDOW_RADIUS={RT_WINDOW_RADIUS}")
         logger.info("Search started")
         save_quant = self.get_save_quant()
         logit_cutoff = self.get_logit_cutoff(LOGIT_CUTOFF)
@@ -394,7 +392,6 @@ class DDASearchEngine(BaseSearchEngine):
         elapsed = time.perf_counter() - st_t
         logger.info(f"Search completed. Elapsed: {elapsed:.1f} s")
 
-        # Post-search RT calibration (10% of overall)
         rt_cal_progress = progress.create_child("RT-Calibration", total=1, portion=5)
         rt_calibrator = self._perform_rt_calibration(run, before_full_search=False)
         rt_cal_progress.complete()
