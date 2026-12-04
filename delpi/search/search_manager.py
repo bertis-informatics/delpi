@@ -853,7 +853,7 @@ class SearchManager:
 
     @staticmethod
     def _add_report_columns(pmsm_df: pl.DataFrame) -> pl.DataFrame:
-        """Add ``modified_sequence`` and ``posterior_error`` report columns."""
+        """Add the ``modified_sequence`` report column."""
         return pmsm_df.with_columns(
             pl.col("peptide_index", "peptidoform_index"),
             pl.when(pl.col("mod_ids").is_null())
@@ -870,7 +870,7 @@ class SearchManager:
                 )
             )
             .alias("modified_sequence"),
-        ).with_columns(posterior_error=1 - (1 / (1 + (-pl.col("score")).exp())))
+        )
 
     def save_pmsm_df(
         self,

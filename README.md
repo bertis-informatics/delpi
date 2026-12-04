@@ -1,277 +1,204 @@
 # DelPi
 
-DelPi is an open-source, easy-to-use peptide identification tool for mass spectrometry-based proteomics. It provides a Windows GUI application and a command-line interface, helping users run DIA or DDA peptide searches without building complex workflows by hand.
+DelPi is an open-source (MIT) search engine that identifies peptides in DIA and DDA mass spectrometry data. For each candidate peptide, DelPi pairs the expected precursor and fragment peaks with the peaks observed across neighboring scans, and a Transformer encoder scores this Peptide–Multi-Spectra Match (PmSM).
 
-DelPi applies a pre-trained Transformer encoder to score candidate peptides from raw MS1/MS2 evidence using an acquisition-agnostic representation, enabling a unified workflow across both DIA and DDA data.
+## Key features
 
-<p align="center">
-   <img src="examples/images/gui_screenshot.jpg" width="512" alt="DelPi Windows GUI application screenshot">
-</p>
+- **Representation learning:** The encoder learned to score candidates directly from spectral peaks, without handcrafted features.
+- **One encoder for DIA and DDA:** The same trained encoder searches both acquisition modes, with no fine-tuning for new datasets.
+- **Sensitive and fast:** In our DIA and DDA benchmarks, DelPi identified more precursors and peptides at 1% FDR than state-of-the-art search engines in nearly every comparison. On a single consumer-grade GPU (RTX 4090), it searches a 25-min-gradient DIA run (human sample, Orbitrap Astral) in about 10 min and a CPTAC DDA run in under 2 min.
+- **Library-free and easy to run:** DelPi builds an in silico spectral library from a FASTA file, supports common UniMod modifications, and runs from a Windows GUI or the command line.
 
-<p align="center">
-   <b>Run peptide identification through an easy-to-use Windows GUI — no manual YAML editing required.</b>
-</p>
+## Requirements
 
-## Key Features
-- **Deep representation learning:** Scores candidate peptides using a pre-trained Transformer encoder, without relying on handcrafted features.
-- **DIA and DDA support:** Use one workflow across common LC-MS/MS acquisition modes.
-- **Library-free search:** Generates in silico spectral libraries internally, supporting common PTMs registered in the UniMod database.
-- **GPU-accelerated inference:** Designed for practical performance on consumer-grade GPUs via PyTorch/CUDA.
-- **Experiment-adaptive workflow:** Employs a two-stage search with experiment-level transfer learning to adapt to instrument and chromatographic conditions.
-- **Easy-to-use Windows GUI:** Configure and run DelPi searches without manually editing YAML files.
-
-## System Requirements
-
-**Memory:** ≥ 32 GB RAM
-
-**Compute:**
-- **NVIDIA GPU with CUDA support required**
-- Supported OS: **Linux, Windows**
-- macOS (including Apple Silicon/MPS) and CPU-only execution are not supported
-
-**Memory Considerations:**
-- DelPi processes input files **one run at a time**
-- Peak memory usage depends on the size of an individual raw/mzML file being processed
-- Recommended available memory: **(single run file size + ~16 GB)** to accommodate intermediate data structures, model execution, and OS overhead
-
-**Runtime:**
-- For a 25 min DIA gradient (human sample, Astral Orbitrap), DelPi completes peptide identification in approximately 15 minutes on a single NVIDIA RTX 4090 GPU
-
-## Supported LC-MS/MS Data
-
-- **Formats:** mzML and Thermo RAW (other vendor formats can be converted to mzML using [ProteoWizard MSConvert](https://proteowizard.sourceforge.io))
-- **Acquisition modes:** DIA and DDA
-- **Ion mobility (IM) data** (e.g., FAIMS, PASEF) is not currently supported, but will be supported soon
+- **GPU:** NVIDIA GPU with CUDA. CPU-only execution and macOS (including Apple Silicon) are not supported.
+- **OS:** Linux or Windows.
+- **Memory:** at least 32 GB RAM. DelPi processes one run at a time, so plan for the size of the largest run file plus about 16 GB.
+- **Data:** DIA or DDA runs in Thermo RAW or mzML (`.mzML`, `.mzML.gz`) format. Convert other vendor formats to mzML with [ProteoWizard MSConvert](https://proteowizard.sourceforge.io). Ion mobility data (FAIMS, PASEF) are not yet supported.
 
 ## Installation
 
-DelPi is available in two flavors:
+DelPi is available as a Windows GUI application and as a command-line tool for Linux and Windows. Expand the one you need.
 
-- **Windows GUI application** — recommended for Windows users who prefer a graphical interface.
-- **Command-line tool** — cross-platform (Linux/Windows) installation from source.
+<details>
+<summary><b>Windows GUI application</b>: installer with all dependencies</summary>
 
-### Option 1: Windows GUI Application
+<br>
 
-For most Windows users, this is the easiest way to start using DelPi. Download the latest Windows installer (`.exe`) from the [Releases page](https://github.com/bertis-informatics/delpi/releases) and run it. The installer bundles all required dependencies; no additional setup is needed.
+Download the latest Windows installer (`.exe`) from the [Releases page](https://github.com/bertis-informatics/delpi/releases) and run it. No further setup is needed, and searches are configured in the GUI instead of a YAML file.
 
-### Option 2: Command-Line Tool
+<p align="center">
+   <img src="examples/images/gui_screenshot.jpg" width="512" alt="DelPi Windows GUI application">
+</p>
 
-> **Windows users:** Please use **PowerShell** (not Command Prompt/cmd) for all installation steps. The install scripts (`.ps1`) require PowerShell to run.
+</details>
 
-#### Step 1: Clone the Repository
-```bash
-git clone https://github.com/bertis-informatics/delpi.git
-cd delpi
-```
+<details>
+<summary><b>Command-line tool</b>: install from source (Linux and Windows)</summary>
 
-#### Step 2: Set Up Virtual Environment
+<br>
 
-Create a virtual environment using venv (Option A) or conda (Option B). Package installation in later steps uses pip or [uv](https://github.com/astral-sh/uv).
+1. Clone the repository.
+   ```bash
+   git clone https://github.com/bertis-informatics/delpi.git
+   cd delpi
+   ```
 
-#### Option A: Using venv
-```bash
-# Create a virtual environment with Python 3.12
-uv venv delpi_env --python 3.12
-# If not using uv: python -m venv delpi_env
+2. Create and activate a Python 3.12 environment with [uv](https://github.com/astral-sh/uv) or conda.
+   ```bash
+   # uv (--seed installs pip, which the pymsio install script uses)
+   uv venv delpi_env --python 3.12 --seed
+   source delpi_env/bin/activate        # Windows: delpi_env\Scripts\activate
 
-# Activate the virtual environment
-# Windows:
-delpi_env\Scripts\activate
-# macOS/Linux:
-source delpi_env/bin/activate
-```
+   # or conda
+   conda create -n delpi_env python=3.12 -y
+   conda activate delpi_env
+   ```
 
-#### Option B: Using conda
-```bash
-# Create a conda environment with Python 3.12
-conda create -n delpi_env python=3.12 -y
+3. Install PyTorch with CUDA support, using the command for your system from the [PyTorch website](https://pytorch.org/get-started/locally/). For CUDA 12.8:
+   ```bash
+   pip install torch --index-url https://download.pytorch.org/whl/cu128
+   ```
 
-# Activate the environment
-conda activate delpi_env
-```
+4. Install [pymsio](pymsio/README.md), the bundled reader for RAW and mzML files. The script asks you to accept the Thermo RawFileReader license, downloads its libraries and installs pymsio. On Windows, run it in PowerShell, not Command Prompt. On Linux, it also offers to install Mono, which reading RAW files requires.
+   ```bash
+   bash pymsio/install.sh         # Linux
+   .\pymsio\install.ps1           # Windows PowerShell
+   ```
 
-#### Step 3: Install PyTorch
+5. Install DelPi and check that the command runs.
+   ```bash
+   pip install .
+   delpi --help
+   ```
 
-Visit the [PyTorch official website](https://pytorch.org/get-started/locally/) to obtain the appropriate installation command for your system.
+</details>
 
-**Example for CUDA 12.8:**
-```bash
-uv pip install torch --index-url https://download.pytorch.org/whl/cu128
-# If using pip: pip install torch --index-url https://download.pytorch.org/whl/cu128
-```
+## Quick start
 
-#### Step 4: Install pymsio
-
-[pymsio](https://github.com/bertis-informatics/pymsio) is bundled in the `pymsio/` directory. The install script downloads the Thermo RawFileReader DLLs and installs pymsio in one step. For additional details, see the [pymsio README](pymsio/README.md).
-
-**Windows PowerShell:**
-```powershell
-.\pymsio\install.ps1
-```
-
-**Linux:**
-```bash
-chmod +x pymsio/install.sh
-./pymsio/install.sh
-```
-
-#### Step 5: Install DelPi
-
-```bash
-uv pip install .
-# If using pip: pip install .
-```
-
-#### Step 6: Verify Installation
-
-```bash
-delpi --help
-python -c "import delpi; print('DelPi installed successfully!')"
-```
-
-## Quick Test
-
-Verify your DelPi installation using publicly available DIA data from the [Skyline tutorial](https://skyline.ms/tutorials/DIA-QE.zip).
-
-### Download the Test Data
+This test searches six DIA runs from the [Skyline DIA tutorial](https://skyline.ms/tutorials/DIA-QE.zip) and takes a few minutes.
 
 ```bash
 wget https://skyline.ms/tutorials/DIA-QE.zip
 unzip DIA-QE.zip
 ```
 
-### Quick Start with the Windows GUI
+Use the runs in `DIA-QE/DIA/*.mzML` as input files and `DIA-QE/DIA/target_protein_sequences.fasta` as the FASTA file.
 
-1. Open the DelPi application.
-2. Select the downloaded raw or mzML input files.
-3. Select a FASTA protein database.
-4. Choose an output folder for search results.
-5. Choose an output spectral library folder.
-6. Review the search settings.
-7. Click **Run**.
-8. Check the result files in the output folder.
+- **Windows GUI:** select the input files, the FASTA file, an output folder and a spectral library folder, review the settings and click **Run**.
+- **Command line:** copy the example configuration, set `input_files`, `fasta_file`, `output_directory` and `database_directory`, and run DelPi.
+  ```bash
+  cp data/example_param.yaml my_config.yaml
+  delpi my_config.yaml
+  ```
 
-### Quick Start with the Command Line
+The results are written to the output folder (see [Output files](#output-files)). [examples/output](examples/output) contains the results of this test for comparison.
 
-1. **Configure search parameters:**
-   
-   Copy the example configuration file:
-   ```bash
-   cp data/example_param.yaml my_config.yaml
-   ```
-   
-   Edit `my_config.yaml` to specify paths for `input_files`, `fasta_file`, `output_directory`, and `database_directory`.
+## Configuration
 
-2. **Run the search:**
-   ```bash
-   delpi my_config.yaml
-   ```
+A search is defined in a YAML file. Start from [data/example_param.yaml](data/example_param.yaml), whose comments explain each setting.
 
-3. **Verify output:**
-   
-   DelPi generates the following files in your specified `output_directory`:
-   
-   - **`delpi.log`**: Detailed execution log
-   - **`pmsm_results.<tsv|parquet>`**: Peptide-spectrum matches with q-values (format depends on configuration; [example](examples/output/pmsm_results.tsv))
-   - **`protein_group_maxlfq_results.tsv`**: MaxLFQ protein quantification ([example](examples/output/protein_group_maxlfq_results.tsv))
-   
-   Compare your results with the provided examples to verify correct installation.
+| Setting | Description |
+|---|---|
+| `acquisition_method` | `DIA` (default) or `DDA` |
+| `input_files` | A file path, a glob pattern or a list of them. Patterns may use `*`, `?`, `[]` and recursive `**`, e.g. `/data/*.mzML` or `/data/**/*.raw`. |
+| `fasta_file` | Protein database used to build the spectral library |
+| `output_directory` | Folder for the results. It must not already hold results for the same runs. |
+| `database_directory` | Folder for the spectral library. A library built earlier with the same FASTA file and library settings is reused; if the settings differ, DelPi stops with an error, so use a new folder. |
+| `output_format` | `parquet` (default) or `tsv` |
+| `output_decoy` | Also write decoy matches (default `false`) |
+| `q_value_cutoff` | q-value threshold for reported results and quantification (default `0.01`) |
+| `enable_mbr` | Match-between-runs: a second search pass against a library of precursors identified in the first pass. Default `true` for DIA and `false` for DDA; always off for a single run. |
+| `ms1_mass_tol_in_ppm`, `ms2_mass_tol_in_ppm` | Precursor and fragment mass tolerances (10 ppm in the example) |
+| `protein_scoring` | Protein-group score used for protein inference and protein-group FDR: `top_two_combined` (default; sum of the two best peptide scores) or `best_peptide_per_protein` |
+| `grouping_type` | `parsimonious_grouping` (default; proteins with the same identified peptides form one group) or `lead_only` (one protein per group) |
+| `decoy_method` | `mutation` (default), `pseudo_reverse`, `pseudo_shuffle` or `swap` |
+| `digest`, `modification`, `precursor`, `fragment` | Library settings: enzyme (`trypsin`, `lys-c`, `glu-c`, `asp-n` or `chymotrypsin`), peptide length, missed cleavages, modifications, charge states, m/z ranges and the collision energy for fragment prediction (`fragment.nce`, default 30) |
 
-## Getting Started
+Modifications are given by their [PSI-MS name](https://www.unimod.org/fields.html) (e.g. `Oxidation`) or UniMod accession (e.g. `UniMod:35`).
 
-### 1. Prepare LC-MS/MS Data
-
-Ensure your data files are in a [supported format](#supported-lc-msms-data). If needed, convert to mzML using [ProteoWizard MSConvert](https://proteowizard.sourceforge.io).
-
-### 2. Configure Search Parameters
-
-Create a YAML configuration file based on the [example template](data/example_param.yaml).
-
-**Required fields:**
-
-| Field | Description |
-|-------|-------------|
-| *acquisition_method* | Acquisition mode (`DIA` or `DDA`) |
-| *input_files* | Paths to LC–MS/MS data files. Accepts a single string or a list, where each entry is either an explicit file path or a glob pattern (`*`, `?`, `[]`, and recursive `**` are supported), e.g. `/data/*.mzML` or `/data/**/*.mzML`. |
-| *fasta_file* | Protein database in FASTA format |
-| *output_directory* | Directory where search results will be written |
-| *database_directory* | Directory for storing internally generated in silico spectral libraries (if libraries generated using the same FASTA file and search options already exist, they will be reused) |
-
-**Optional fields:**
-
-`protein_scoring` selects the score used by the protein picker and by global
-and run-specific protein-group FDR:
-
-| Value | Scoring method |
-|-------|----------------|
-| `best_peptide_per_protein` | Highest stripped-peptide score for each protein or group. |
-| `top_two_combined` (default) | Sum of the best two distinct stripped-peptide scores; a singleton keeps its one score. |
-
-The search workflow calculates global precursor confidence, assigns protein
-groups, and attaches `global_protein_group_score` and per-run
-`protein_group_score` before FDR analysis. `FDRAnalyzer` only calculates
-q-values from the supplied data; its analysis methods accept `score_column`
-for precursor/peptide FDR and `protein_group_score_column` for group FDR.
-
-Digestion and modification parameters can be adjusted for your experimental setup. Modifications can be specified either by their [PSI-MS controlled vocabulary names](https://www.unimod.org/fields.html) (e.g., `Oxidation`, `Carbamidomethyl`) or by their UniMod accession numbers in the `UniMod:XX` format (e.g., `UniMod:35`, `UniMod:4`).
-
-
-### 3. Run the Search
-
-Execute DelPi with your configuration file:
+Command-line options:
 
 ```bash
-delpi /path/to/your/config.yaml
+delpi my_config.yaml [--device cuda:1] [--batch-size auto] [--log-level info]
 ```
 
-### 4. Output Files
+- `--device`: GPU to use (default `cuda`)
+- `--batch-size`: inference batch size; `auto` (default) sets it from GPU memory
+- `--log-level`: `debug`, `info` (default), `warning` or `error`
 
-DelPi generates the following output files:
+## Output files
 
-#### Main results report, `pmsm_results.<tsv|parquet>`
+DelPi writes these files to `output_directory`, as Parquet or TSV depending on `output_format`:
+
+| File | Contents |
+|---|---|
+| `pmsm_results.<parquet\|tsv>` | Identified precursors, one row per precursor and run, with q-values and quantities |
+| `protein_group_maxlfq_results.<parquet\|tsv>` | DIA only: protein-group abundances per run, calculated by MaxLFQ |
+| `pmsm_results.first.<parquet\|tsv>` | MBR only: results of the first search pass |
+| `delpi.log` | Search log, including the configuration and identification counts |
+| `<run>.delpi.h5`, `<run>_rt_calib_1.jpg`, `refined_speclib/`, `lightning_logs/` | Intermediate files: per-run search data, retention-time calibration plots, the MBR library and rescoring training logs |
+
+### Filtering `pmsm_results`
+
+A row is reported if it passes `q_value_cutoff` at the run level (`precursor_q_value`) or the experiment level. The experiment-level column is `library_precursor_q_value` with MBR and `global_precursor_q_value` without MBR.
+
+- **Precursors identified in a run:** filter on both the run-level and experiment-level q-values. DelPi quantifies these precursors.
+- **Precursors identified in the experiment:** filter on the experiment-level q-value alone.
+- If `output_decoy: true`, also remove rows with `is_decoy = true`.
+
+Peptide-level q-values refer to modified sequences regardless of charge state. Protein-group q-values follow the same pattern (`protein_group_q_value`, and `library_` or `global_protein_group_q_value`).
 
 <details>
-<summary>Click to expand output fields</summary>
+<summary>Columns of <code>pmsm_results</code></summary>
 
-| Field name | Description |
-|-----------|-------------|
-| *frame_num* | Scan number corresponding to the center of the Peptide–Multi-Spectra Match (PmSM) |
-| *run_name* | Name of the LC–MS run |
-| *modified_sequence* | Peptide sequence including post-translational modifications |
-| *precursor_charge* | Charge state of the precursor ion |
-| *sequence_length* | Length of the peptide sequence |
-| *is_decoy* | Indicator specifying whether the match originates from a decoy sequence |
-| *predicted_rt* | Predicted retention time of the peptide |
-| *observed_rt* | Observed retention time of the peptide |
-| *score* | Raw PmSM score assigned by the DelPi scoring model |
-| *global_precursor_q_value* | Global precursor-level q-value across all runs |
-| *global_peptide_q_value* | Global peptide-level q-value across all runs |
-| *global_protein_group_q_value* | Global protein group-level q-value across all runs |
-| *protein_group* | Protein group inferred according to the parsimony principle (FASTA IDs separated by semicolons) |
-| *fasta_id* | FASTA IDs associated with the peptide, separated by semicolons |
-| *precursor_q_value* | Run-specific precursor-level q-value |
-| *peptide_q_value* | Run-specific peptide-level q-value |
-| *protein_group_q_value* | Run-specific protein group-level q-value |
-| *ms1_quantity* | Integrated area under the precursor ion chromatogram in MS1 spectra |
-| *ms2_quantity* | *(DIA only, optional)* Precursor abundance quantified from fragment-level signals, before run/RT-dependent normalization |
-| *ms2_quantity_normalized* | *(DIA only, optional)* `ms2_quantity` after run/RT-dependent normalization across runs; used as the input to MaxLFQ protein-group quantification |
+<br>
+
+| Column | Description |
+|---|---|
+| **Identification** | |
+| `run_name` | Name of the LC–MS run |
+| `modified_sequence` | Peptide sequence with modifications as UniMod accessions, e.g. `_C(UniMod:4)HGEGVQVNR.` |
+| `peptide` | Unmodified peptide sequence |
+| `precursor_charge` | Precursor charge state |
+| `sequence_length` | Peptide length |
+| `is_decoy` | Whether the match comes from a decoy peptide |
+| `protein_group` | Protein group inferred from the identified peptides (FASTA IDs separated by `;`) |
+| `master_protein` | Lead protein of the group |
+| `fasta_id` | All proteins that contain the peptide (FASTA IDs separated by `;`) |
+| **Scores and q-values** | |
+| `score` | Final PmSM score, after dataset-level rescoring |
+| `logit` | PmSM score from the DelPi encoder, before rescoring |
+| `precursor_q_value`, `peptide_q_value`, `protein_group_q_value` | Run-level q-values |
+| `library_precursor_q_value`, `library_peptide_q_value`, `library_protein_group_q_value` | MBR only: experiment-level q-values from the first pass, used to filter the results |
+| `global_precursor_q_value`, `global_peptide_q_value`, `global_protein_group_q_value` | Experiment-level q-values across all runs. With MBR, these come from the second pass and are diagnostic only. |
+| `protein_group_score`, `global_protein_group_score` | Run-level and experiment-level protein-group scores used for protein-group FDR |
+| **Retention time** | |
+| `frame_num` | Scan number at the center of the PmSM |
+| `observed_rt` | Observed retention time (s) |
+| `predicted_rt` | Predicted retention time, calibrated to the run (s) |
+| **Quantification** (filled only for target precursors identified in the run) | |
+| `ms1_quantity` | Precursor peak area integrated from MS1 spectra |
+| `ms2_quantity` | DIA only: precursor abundance from fragment signals |
+| `ms2_quantity_normalized` | DIA only: `ms2_quantity` after retention time-dependent normalization across runs; the input to MaxLFQ |
+| `normalization_factor`, `global_log2_shift`, `local_log2_shift` | DIA only: normalization applied to `ms2_quantity` |
+| **Internal** | |
+| `run_index`, `pmsm_index`, `precursor_index`, `peptide_index`, `peptidoform_index`, `protein_index`, `mod_ids`, `mod_sites`, `cluster`, `median_intensity`, `n_accepted_spectra` (DDA only) | Indices and values used during the search |
 
 </details>
 
-#### Protein-level quantification results report (DIA only, optional) `protein_group_maxlfq_results.<tsv|parquet>`
-
 <details>
-<summary>Click to expand output fields</summary>
+<summary>Columns of <code>protein_group_maxlfq_results</code> (DIA only)</summary>
 
-| Field name | Description |
-|-----------|-------------|
-| *run_name* | Name of the LC–MS run |
-| *protein_group* | Protein group inferred according to the parsimony principle (FASTA IDs separated by semicolons) |
-| *maxlfq_abundance* | Protein abundance calculated using the MaxLFQ algorithm (Cox et al., 2014) from normalized precursor quantities (`ms2_quantity_normalized`) |
+<br>
+
+| Column | Description |
+|---|---|
+| `protein_group` | Protein group (FASTA IDs separated by `;`) |
+| `run_index`, `run_name` | LC–MS run |
+| `abundance` | Protein-group abundance calculated by MaxLFQ (Cox et al., 2014) from `ms2_quantity_normalized`, for protein groups that pass `q_value_cutoff` |
 
 </details>
-
----
 
 ## Citation
 
@@ -281,8 +208,8 @@ Park, J., Kim, K., Kang, U.-B., & Kim, S. *DelPi Learns Generalizable Peptide–
 
 ## License
 
-DelPi is freely available under the [MIT License](LICENSE.txt).
+DelPi is available under the [MIT License](LICENSE.txt).
 
 ## Contact
 
-For questions, bug reports, or feature requests, please contact **Jungkap Park, Ph.D.** at jungkap.park@bertis.com
+For questions, bug reports or feature requests, please contact **Jungkap Park, Ph.D.** at jungkap.park@bertis.com.
