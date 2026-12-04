@@ -1,5 +1,6 @@
 """DDA search engine."""
 
+import os
 import time
 import logging
 from collections import defaultdict
@@ -28,13 +29,20 @@ from delpi.search.peak_nms import peak_nms_clusters
 from delpi.search.dia.lfq_utils import get_ms1_area_dda, get_pmsm_median_intensity
 from delpi.utils.device_ctx import make_inference_contexts
 from delpi.utils.prefetch import Prefetcher, pin_numpy_tuple
-from delpi.constants import ISOLATION_LOWER_TOL, ISOLATION_UPPER_TOL, MAX_EXP_PEAK_TOKENS
+from delpi.constants import (
+    ISOLATION_LOWER_TOL,
+    ISOLATION_UPPER_TOL,
+    MAX_EXP_PEAK_TOKENS,
+)
 from delpi.model.input import THEORETICAL_PEAK, EXPERIMENTAL_PEAK
 
 logger = logging.getLogger(__name__)
 
 LOGIT_CUTOFF = -1.0
 TOPK_PER_PRECURSOR = 10
+# PmSM RT bins on each side of the center scan (default 4 = 9 bins).
+# Ablation: DELPI_DDA_RT_WINDOW_RADIUS=0 keeps only the center MS1/MS2 scan.
+RT_WINDOW_RADIUS = int(os.environ.get("DELPI_DDA_RT_WINDOW_RADIUS") or 4)
 
 
 class DDASearchEngine(BaseSearchEngine):
@@ -98,6 +106,7 @@ class DDASearchEngine(BaseSearchEngine):
                 isolation_upper_tol_in_da=ISOLATION_UPPER_TOL,
                 ms1_mass_tol=ms1_tol,
                 ms2_mass_tol=ms2_tol,
+                rt_window_radius=RT_WINDOW_RADIUS,
                 topk=peak_group_topk,
                 min_search_fragments=search_config.min_search_fragments,
             )
@@ -267,6 +276,7 @@ class DDASearchEngine(BaseSearchEngine):
                             isolation_upper_tol_in_da=ISOLATION_UPPER_TOL,
                             ms1_mass_tol=search_config["ms1_mass_tol_in_ppm"],
                             ms2_mass_tol=search_config["ms2_mass_tol_in_ppm"],
+                            rt_window_radius=RT_WINDOW_RADIUS,
                             topk=TOPK_PER_PRECURSOR,
                             min_search_fragments=min_search_fragments,
                         )
@@ -356,6 +366,13 @@ class DDASearchEngine(BaseSearchEngine):
         logger.info("DDA data prepared")
 
         st_t = time.perf_counter()
+        if RT_WINDOW_RADIUS == 0:
+            logger.warning(
+                "DELPI_DDA_RT_WINDOW_RADIUS=0: single-scan ablation, "
+                "PmSMs use only the center MS1/MS2 scan"
+            )
+        elif RT_WINDOW_RADIUS != 4:
+            logger.warning(f"DELPI_DDA_RT_WINDOW_RADIUS={RT_WINDOW_RADIUS}")
         logger.info("Search started")
         save_quant = self.get_save_quant()
         logit_cutoff = self.get_logit_cutoff(LOGIT_CUTOFF)
